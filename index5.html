@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Option Pricing: Binomial vs Black–Scholes</title>
+<style>
+    body { font-family: Arial, sans-serif; margin: 40px; max-width: 1100px; }
+    h1 { margin-bottom: 5px; }
+    h2 { margin-top: 35px; }
+    input, select { margin: 5px; padding: 5px; }
+    table { border-collapse: collapse; margin-top: 15px; width: 100%; }
+    th, td { border: 1px solid #333; padding: 6px 10px; text-align: center; vertical-align: top; }
+    .section { margin-top: 25px; padding: 15px; border: 1px solid #ccc; border-radius: 6px; }
+    details { margin-top: 5px; text-align: left; }
+    details summary { cursor: pointer; font-weight: bold; }
+    .subtable { margin-top: 8px; width: 100%; }
+    .subtable th, .subtable td { font-size: 0.9em; }
+</style>
+</head>
+
+<body>
+
+<h1>Option Pricing: Binomial vs Black–Scholes</h1>
+
+<div class="section">
+  <h2>Inputs</h2>
+
+  <label>Option type:
+    <select id="type">
+      <option value="call">Call</option>
+      <option value="put">Put</option>
+    </select>
+  </label><br>
+
+  <label>S₀ (spot): <input id="S0" type="number" value="100"></label><br>
+  <label>K (strike): <input id="K" type="number" value="100"></label><br>
+  <label>T (years): <input id="T" type="number" value="1" step="0.1"></label><br>
+  <label>r (annual, decimal): <input id="r" type="number" value="0.05" step="0.001"></label><br>
+  <label>σ (vol, decimal): <input id="sigma" type="number" value="0.2" step="0.01"></label><br>
+
+  <label>Enter N values (comma-separated):  
+    <input id="Ns" type="text" value="5, 10, 25, 50">
+  </label><br>
+
+  <label>American?
+    <select id="style">
+      <option value="european">No (European)</option>
+      <option value="american">Yes (American)</option>
+    </select>
+  </label><br><br>
+
+  <button onclick="runApp()">Price option</button>
+</div>
+
+<div id="results" class="section"></div>
+
+<script>
+// ------------------------------------------------------------
+// Black–Scholes formula
+// ------------------------------------------------------------
+function blackScholes(S0, K, r, sigma, T, isCall) {
+    const d1 = (Math.log(S0 / K) + (r + 0.5 * sigma * sigma) * T) / (sigma * Math.sqrt(T));
+    const d2 = d1 - sigma * Math.sqrt(T);
+
+    const Nd1 = 0.5 * (1 + erf(d1 / Math.sqrt(2)));
+    const Nd2 = 0.5 * (1 + erf(d2 / Math.sqrt(2)));
+
+    const price = isCall
+        ? S0 * Nd1 - K * Math.exp(-r * T) * Nd2
+        : K * Math.exp(-r * T) * (1 - Nd2) - S0 * (1 - Nd1);
+
+    return { price, d1, d2, Nd1, Nd2 };
+}
+
+function erf(x) {
+    const sign = x >= 0 ? 1 : -1;
+    x = Math.abs(x);
+
+    const a1 = 0.254829592,
+          a2 = -0.284496736,
+          a3 = 1.421413741,
+          a4 = -1.453152027,
+          a5 = 1.061405429,
+          p  = 0.3275911;
+
+    const t = 1 / (1 + p * x);
+    const y = 1 - (((((a5*t + a4)*t) + a3)*t + a2)*t + a1)*t*Math.exp(-x*x);
+
+    return sign * y;
+}
+
+// ------------------------------------------------------------
+// Binomial model
+// ------------------------------------------------------------
+function binomialOption(S0, K, r, sigma, T, N, isCall, isAmerican) {
+    const dt = T / N;
+    const u = Math.exp(sigma * Math.sqrt(dt));
+    const d = 1 / u;
+    const disc = Math.exp(-r * dt);
+    const R = 1 / disc;
+    const p = (R - d) / (u - d);
+
+    let stock = Array(N + 1).fill().map(() => Array(N + 1).fill(0));
+    let option = Array(N + 1).fill().map(() => Array(N + 1).fill(0));
+
+    for (let i = 0; i <= N; i++) {
+        for (let j = 0; j <= i; j++) {
+            stock[i][j] = S0 * Math.pow(u, j) * Math.pow(d, i - j);
+        }
+    }
+
+    for (let j = 0; j <= N; j++) {
+        option[N][j] = isCall
+            ? Math.max(0, stock[N][j] - K)
+            : Math.max(0, K - stock[N][j]);
+    }
+
+    for (let i = N - 1; i >= 0; i--) {
+        for (let j = 0; j <= i; j++) {
+            const continuation = disc *
+                (p * option[i + 1][j + 1] + (1 - p) * option[i + 1][j]);
+
+            if (isAmerican) {
+                const intrinsic = isCall
+                    ? Math.max(0, stock[i][j] - K)
+                    : Math.max(0, K - stock[i][j]);
+                option[i][j] = Math.max(intrinsic, continuation);
+            } else {
+                option[i][j] = continuation;
+            }
+        }
+    }
+
+    return {
+        price: option[0][0],
+        stockTree: stock,
+        optionTree: option,
+        dt, u, d, disc, p
+    };
+}
+
+// ------------------------------------------------------------
+// CRR parameters block
+// ------------------------------------------------------------
+function modelParametersBlock(params) {
+    return `
+      <details>
+        <summary>Model parameters (CRR)</summary>
+        <div>
+          <p>Δt = ${params.dt.toFixed(6)}</p>
+          <p>u = ${params.u.toFixed(6)}</p>
+          <p>d = ${params.d.toFixed(6)}</p>
+          <p>Discount factor = ${params.disc.toFixed(6)}</p>
+          <p>Risk-neutral probability p = ${params.p.toFixed(6)}</p>
+        </div>
+      </details>
+    `;
+}
+
+// ------------------------------------------------------------
+// Black–Scholes parameter block
+// ------------------------------------------------------------
+function bsParameterBlock(bs, r, T) {
+    return `
+      <details>
+        <summary>Black–Scholes parameters</summary>
+        <div>
+          <p>d₁ = ${bs.d1.toFixed(6)}</p>
+          <p>d₂ = ${bs.d2.toFixed(6)}</p>
+          <p>N(d₁) = ${bs.Nd1.toFixed(6)}</p>
+          <p>N(d₂) = ${bs.Nd2.toFixed(6)}</p>
+          <p>Discount factor e^{-rT} = ${Math.exp(-r*T).toFixed(6)}</p>
+        </div>
+      </details>
+    `;
+}
+
+// ------------------------------------------------------------
+// Black–Scholes final price calculation
+// ------------------------------------------------------------
+function bsFinalCalcBlock(bs, S0, K, r, T, isCall) {
+    let calc = "";
+
+    if (isCall) {
+        calc = `
+          C = S₀ × N(d₁) − K e^{-rT} × N(d₂)<br>
+          = ${S0.toFixed(4)} × ${bs.Nd1.toFixed(6)} − ${K.toFixed(4)} × ${Math.exp(-r*T).toFixed(6)} × ${bs.Nd2.toFixed(6)}<br>
+          = ${(S0*bs.Nd1).toFixed(4)} − ${(K*Math.exp(-r*T)*bs.Nd2).toFixed(4)}<br>
+          = ${bs.price.toFixed(4)}
+        `;
+    } else {
+        calc = `
+          P = K e^{-rT}(1 − N(d₂)) − S₀(1 − N(d₁))<br>
+          = ${K.toFixed(4)} × ${Math.exp(-r*T).toFixed(6)} × ${(1-bs.Nd2).toFixed(6)} − ${S0.toFixed(4)} × ${(1-bs.Nd1).toFixed(6)}<br>
+          = ${(K*Math.exp(-r*T)*(1-bs.Nd2)).toFixed(4)} − ${(S0*(1-bs.Nd1)).toFixed(4)}<br>
+          = ${bs.price.toFixed(4)}
+        `;
+    }
+
+    return `
+      <details>
+        <summary>Black–Scholes final price calculation</summary>
+        <div>${calc}</div>
+      </details>
+    `;
+}
+
+// ------------------------------------------------------------
+// Binomial final price calculation
+// ------------------------------------------------------------
+function binomialFinalCalcBlock(params, optionTree) {
+    const Vu = optionTree[1][1];
+    const Vd = optionTree[1][0];
+
+    const calc = `
+      V₀ = disc × (p × Vᵤ + (1 − p) × V_d)<br>
+      = ${params.disc.toFixed(6)} × (${params.p.toFixed(6)} × ${Vu.toFixed(6)} + ${(1-params.p).toFixed(6)} × ${Vd.toFixed(6)})<br>
+      = ${params.price.toFixed(6)}
+    `;
+
+    return `
+      <details>
+        <summary>Binomial final price calculation</summary>
+        <div>${calc}</div>
+      </details>
+    `;
+}
+
+// ------------------------------------------------------------
+// NEW: European option value tree block
+// ------------------------------------------------------------
+function optionValueTreeBlock(optionTree) {
+    let html = "";
+    for (let i = optionTree.length - 1; i >= 0; i--) {
+        html += `<p><strong>Step ${i}:</strong> [ `;
+        html += optionTree[i]
+            .slice(0, i + 1)
+            .map(v => v.toFixed(6))
+            .join(", ");
+        html += " ]</p>";
+    }
+
+    return `
+      <details>
+        <summary>Option value tree (European)</summary>
+        ${html}
+      </details>
+    `;
+}
+
+// ------------------------------------------------------------
+// Terminal values (European)
+// ------------------------------------------------------------
+function terminalValues(S0, K, r, sigma, T, N, isCall) {
+    const dt = T / N;
+    const u = Math.exp(sigma * Math.sqrt(dt));
+    const d = 1 / u;
+
+    let rows = "";
+    for (let j = 0; j <= N; j++) {
+        const S = S0 * Math.pow(u, j) * Math.pow(d, N - j);
+        const payoff = isCall ? Math.max(0, S - K) : Math.max(0, K - S);
+        rows += `<tr><td>${j}</td><td>${S.toFixed(4)}</td><td>${payoff.toFixed(4)}</td></tr>`;
+    }
+
+    return `
+      <details>
+        <summary>Terminal stock prices and payoffs</summary>
+        <table class="subtable">
+          <tr><th>j</th><th>S(N,j)</th><th>Payoff</th></tr>
+          ${rows}
+        </table>
+      </details>
+    `;
+}
+
+// ------------------------------------------------------------
+// Full tree (American)
+// ------------------------------------------------------------
+function buildTreeDetails(tree, title) {
+    let html = "";
+    for (let i = 0; i < tree.length; i++) {
+        html += `<p><strong>Step ${i}:</strong> [ `;
+        html += tree[i].slice(0, i + 1).map(v => v.toFixed(4)).join(", ");
+        html += " ]</p>";
+    }
+    return `
+      <details>
+        <summary>${title}</summary>
+        ${html}
+      </details>
+    `;
+}
+
+// ------------------------------------------------------------
+// Main driver
+// ------------------------------------------------------------
+function runApp() {
+    const S0 = parseFloat(document.getElementById("S0").value);
+    const K = parseFloat(document.getElementById("K").value);
+    const r = parseFloat(document.getElementById("r").value);
+    const sigma = parseFloat(document.getElementById("sigma").value);
+    const T = parseFloat(document.getElementById("T").value);
+    const isCall = document.getElementById("type").value === "call";
+    const isAmerican = document.getElementById("style").value === "american";
+
+    const Ns = document.getElementById("Ns").value
+        .split(",")
+        .map(x => parseInt(x.trim()))
+        .filter(x => !isNaN(x) && x > 0);
+
+    let html = `<h2>Results</h2>`;
+
+    if (!isAmerican) {
+        html += `
+          <table>
+            <tr>
+              <th>N</th>
+              <th>Binomial Price</th>
+              <th>Black–Scholes</th>
+              <th>Difference</th>
+              <th>Details</th>
+            </tr>
+        `;
+
+        Ns.forEach(N => {
+            const bin = binomialOption(S0, K, r, sigma, T, N, isCall, false);
+            const bs = blackScholes(S0, K, r, sigma, T, isCall);
+
+            html += `
+              <tr>
+                <td>${N}</td>
+                <td>${bin.price.toFixed(4)}</td>
+                <td>${bs.price.toFixed(4)}</td>
+                <td>${(bin.price - bs.price).toFixed(4)}</td>
+                <td style="text-align:left;">
+
+                  <!-- BLACK–SCHOLES BLOCK -->
+                  ${bsParameterBlock(bs, r, T)}
+                  ${bsFinalCalcBlock(bs, S0, K, r, T, isCall)}
+
+                  <!-- BINOMIAL BLOCK -->
+                  ${modelParametersBlock(bin)}
+                  ${binomialFinalCalcBlock(bin, bin.optionTree)}
+                  ${optionValueTreeBlock(bin.optionTree)}
+                  ${terminalValues(S0, K, r, sigma, T, N, isCall)}
+
+                </td>
+              </tr>
+            `;
+        });
+
+        html += `</table>`;
+
+    } else {
+        html += `
+          <table>
+            <tr>
+              <th>N</th>
+              <th>American Price</th>
+              <th>Details</th>
+            </tr>
+        `;
+
+        Ns.forEach(N => {
+            const bin = binomialOption(S0, K, r, sigma, T, N, isCall, true);
+
+            html += `
+              <tr>
+                <td>${N}</td>
+                <td>${bin.price.toFixed(4)}</td>
+                <td style="text-align:left;">
+                  ${modelParametersBlock(bin)}
+                  ${binomialFinalCalcBlock(bin, bin.optionTree)}
+                  ${buildTreeDetails(bin.stockTree, "Stock price tree")}
+                  ${buildTreeDetails(bin.optionTree, "Option value tree")}
+                </td>
+              </tr>
+            `;
+        });
+
+        html += `</table>`;
+    }
+
+    document.getElementById("results").innerHTML = html;
+}
+</script>
+
+<!-- Your name footer -->
+<p style="text-align:center; margin-top:40px; font-size:0.9em; color:#555;">
+  © 2026 Prashant Joshi — Option Pricing Teaching Tool
+</p>
+
+</body>
+</html>
